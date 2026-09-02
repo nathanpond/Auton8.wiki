@@ -1,60 +1,143 @@
 # Installation
 
-Auton8 is a single ASP.NET Core application plus a set of supporting services.
-Everything except the app itself runs in Docker, and the local stack is
-session-scoped: you start it once and restart the app as often as you like.
+There are two ways to run Auton8, and which one is yours depends on what you
+want to do with it.
 
-> **Nothing is seeded.** A fresh database has no users, and there is no
-> registration page or setup wizard. You must configure a first administrator
-> before the first start — see [First administrator](#first-administrator).
+| | **Run a release** | **Develop from source** |
+|---|---|---|
+| You want to | use Auton8 | change Auton8 |
+| Prerequisites | Docker | Docker, .NET 10 SDK, Node 24, Dapr CLI |
+| Start | download two files, `docker compose up -d` | clone, `make preflight`, `make app` |
+
+> **Auton8 1.0 requires a fresh database.** Upgrading a 0.x install is not
+> supported — 0.x moved fast and made no compatibility promise. Releases after
+> 1.0 will carry upgrade paths; the schema ledger that makes them possible
+> ships in 1.0 for that reason.
+
+> **Nothing is seeded.** A fresh database has no users and there is no
+> registration page or setup wizard. You configure a first administrator before
+> the first start, either way — see [First administrator](#first-administrator).
 > Earlier versions shipped an `admin` account whose password hash *and* salt
 > were committed to the repository; if you are upgrading from one of those,
 > change that password immediately, because it is public.
 
-## Prerequisites
+---
 
-| Requirement | Why |
-|---|---|
-| Docker Desktop (or Docker Engine + Compose v2) | Postgres, Flowable, Redis, NATS, the Dapr control plane and the Node sidecars |
-| .NET 10 SDK | Builds and runs the web application |
-| Node 24 | Builds the SPA and runs the two sidecars |
-| Dapr CLI | The app-scoped sidecar; it is deliberately *not* in Compose, because it starts and stops with the app process |
+## Run a release
 
-The repository pins Node with `.nvmrc` and `engines.node`. Both sidecar images
-are `node:24-alpine`.
+Docker is the only prerequisite. No clone, no build, no toolchain.
 
-## Quick start
+**1.** From the [latest release](https://github.com/nathanpond/Auton8/releases/latest),
+download `compose.yml` and `env.template` into an empty directory and rename the
+second one to `.env`.
+
+**2.** Fill in `.env`. Two things are required and neither has a default — a
+first administrator, and three secrets you generate yourself:
+
+```bash
+echo "POSTGRES_PASSWORD=$(openssl rand -base64 24)"
+echo "WORKFLOW_CALLBACK_SECRET=$(openssl rand -hex 32)"
+echo "YJS_SHARED_SECRET=$(openssl rand -hex 32)"
+```
+
+Nothing generates these for you. Software that mints its own credentials is how
+a placeholder becomes a live secret.
+
+**3.** Start it:
+
+```bash
+docker compose up -d
+```
+
+First start pulls the images and initialises the database; a few minutes is
+normal. Then open <http://localhost:5108> and sign in with the credentials from
+step 2.
+
+### Verifying what you downloaded
+
+Every image is pinned by digest, and each carries a signed provenance
+attestation tying it to the commit and workflow that built it:
+
+```bash
+gh attestation verify \
+  oci://ghcr.io/nathanpond/auton8/autonate-web@<digest from compose.yml> \
+  --repo nathanpond/Auton8
+```
+
+### Before anyone else can reach it
+
+The released stack terminates no TLS and its services trust each other on the
+compose network. `APP_ENVIRONMENT=Development` also keeps a permissive
+`AllowedHosts` and relaxes startup checks that exist for good reasons.
+
+For anything beyond a laptop, set `APP_ENVIRONMENT=Production` and
+`ALLOWED_HOSTS` to the hostnames you serve, and put a reverse proxy in front
+that handles HTTPS. See [Production deployment](#production-deployment).
+
+---
+
+## Develop from source
+
+### Prerequisites
+
+The authoritative list, with the minimum version of each and how to install it,
+is [`infra/prerequisites`](https://github.com/nathanpond/Auton8/blob/master/infra/prerequisites)
+— one file, rather than a version restated here, in the Makefile and in the
+script, which is how three copies come to disagree.
+
+`make preflight` checks all of them plus port availability, and reports
+everything wrong in one pass so a machine is fixed once rather than once per
+missing tool. `make infra-up`, `make infra-ensure` and `make app` all run it
+first, so you do not have to remember it.
+
+### Quick start
 
 ```bash
 git clone https://github.com/nathanpond/Auton8.git
 cd Auton8
 
-# Start Postgres, Flowable, Redis, NATS and the Dapr control plane.
-make infra-up
+make preflight        # optional: infra-up runs it anyway
+make infra-up         # Postgres, Flowable, Redis, NATS, the Dapr control plane
 
-# Choose the first administrator. Without this there is no way to sign in.
 export Bootstrap__AdminUsername=admin
 export Bootstrap__AdminPassword='pick something'
 
 make app
 ```
 
-Then open <http://localhost:5108> and sign in with those credentials.
+Then open <http://localhost:5108>.
 
-`make app` ensures the required Compose services are up and ready, then
-launches the app with its Dapr sidecar. It is the default local start path.
+`make app` runs the application on the host with its own Dapr sidecar. That is
+the development inner loop: fast rebuilds and a debugger that can attach to the
+process.
+
+### Running everything in containers
+
+If you would rather not install the .NET SDK, Node and the Dapr CLI, the whole
+product runs as containers from the source tree too:
+
+```bash
+cp .env.example .env      # then set Bootstrap__AdminUsername / AdminPassword
+make app-container        # the app and its Dapr sidecar, plus the stack
+make app-container-down   # stops only the app containers
+```
+
+This uses the `app` compose profile, which is off by default so the ordinary
+`make app` loop is unaffected.
 
 ### Useful targets
 
 | Command | Effect |
 |---|---|
+| `make preflight` | Check prerequisites and ports |
 | `make infra-up` | Start the shared stack |
 | `make infra-ensure` | Start it only if needed, and wait for readiness |
 | `make infra-up-dashboard` | Also start the Dapr dashboard on `:8081` |
+| `make app` / `make app-dapr` | Run the app on the host with a Dapr sidecar |
+| `make app-container` | Run the app as a container instead |
+| `make lockfiles` | Regenerate `packages.lock.json` after changing a dependency |
 | `make infra-down` | Stop infrastructure; leaves data in place |
 | `make infra-reset` | **Destroys** the bind-mounted data under `infra/mounts/` |
-| `make app` / `make app-dapr` | Run the app with a Dapr sidecar |
-| `make infra-logs` / `make infra-ps` | Inspect the stack |
 
 ## What the stack runs
 
