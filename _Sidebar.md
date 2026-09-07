@@ -27,3 +27,4 @@
 - [Code](https://github.com/nathanpond/Auton8)
 - [Contributing](https://github.com/nathanpond/Auton8/blob/master/CONTRIBUTING.md)
 - [Security](https://github.com/nathanpond/Auton8/blob/master/SECURITY.md)
+- [BPMN element support inventory](BPMN-Element-Support-Inventory)
